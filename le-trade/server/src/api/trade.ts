@@ -180,7 +180,7 @@ export function search(market: Market, body: SearchBody): string[] {
   // Seller status: "any" shows everyone; the other options (online, onlineleague, available, securable) hide offline sellers.
   const onlineOnly = (q.status?.option ?? 'online') !== 'any'
   const maxAge = INDEXED_MS[f.indexed?.option ?? '']
-  const now = Date.now()
+  const now = market.marketNow()
   // Every offer has a fixed price; "unpriced" (offers without a buyout) therefore finds nothing.
   if (f.sale_type?.option === 'unpriced') return []
   // "Character Class" finds class-restricted items only; none of the listed items carries a class requirement.
@@ -274,13 +274,14 @@ export function offerOfToken(token: string): string {
 }
 
 /** `reserved`: who holds the offer since their Travel to Hideout (Market.reservation), shown as "Reserved". */
-export function toTradeResult(o: Offer, reserved?: { buyer: string; until: number }) {
+/** `wallShift`: Market.marketPausedMs, for callers that want wall-clock timestamps (the API does; tests can omit it). */
+export function toTradeResult(o: Offer, reserved?: { buyer: string; until: number }, wallShift = 0) {
   const it = o.item, s = sellerOf(o)
   return {
     id: o.id,
     listing: {
       method: 'psapi',
-      indexed: new Date(o.indexedAt).toISOString(),
+      indexed: new Date(o.indexedAt + wallShift).toISOString(),
       account: { name: s.account, online: onlineOf(s), lastCharacterName: s.character },
       price: { type: '~price', amount: o.price.amount, currency: o.price.currency },
       whisper: `@${s.character} Hi, I would like to buy your ${it.name} ${it.baseType} listed for ${o.price.amount} ${o.price.currency} in ${LEAGUE}`,
@@ -294,7 +295,7 @@ export function toTradeResult(o: Offer, reserved?: { buyer: string; until: numbe
       fairValueChaos: o.fairValueChaos, priceChaos: o.priceChaos, seller: o.seller, ...(o.seller ? { player: true } : {}), slot: it.slot, rarity: rarityOf(it), historyKey: historyKey(it), ...(o.farmer ? { farmer: farmerLabel(o.farmer) } : {}), ...(it.special ? { special: it.special.label } : {}),
       // Heist trinkets are untested in the game: the site says so instead of offering Travel to Hideout.
       ...(it.category === 'accessory.trinket' ? { notInGame: true } : {}),
-      ...(reserved ? { reserved: { by: reserved.buyer, until: new Date(reserved.until).toISOString() } } : {}),
+      ...(reserved ? { reserved: { by: reserved.buyer, until: new Date(reserved.until + wallShift).toISOString() } } : {}),
     },
   }
 }
@@ -464,6 +465,6 @@ export function registerTradeApi(app: FastifyInstance, market: Market, exchange:
 
   app.get<{ Params: { ids: string } }>('/api/trade/fetch/:ids', async (req) => {
     const ids = req.params.ids.split(',').slice(0, 10)
-    return { result: ids.map(id => market.offers.get(id)).map(o => (o ? toTradeResult(o, market.reservation(o.id)) : null)) }
+    return { result: ids.map(id => market.offers.get(id)).map(o => (o ? toTradeResult(o, market.reservation(o.id), market.marketPausedMs) : null)) }
   })
 }

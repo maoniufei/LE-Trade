@@ -137,7 +137,7 @@ export function listingsOf(market: Market, body: SearchBody, n = config.listings
     if (!o) continue
     const s = sellerOf(o)
     rows.push({ id: o.id, name: o.item.name, baseType: o.item.baseType, price: o.price, priceChaos: o.priceChaos, fairValueChaos: o.fairValueChaos,
-      seller: s.account, status: s.status, indexedAt: o.indexedAt })
+      seller: s.account, status: s.status, indexedAt: market.toWallTime(o.indexedAt) })
   }
   return { searchId: id, total: ids.length, rows }
 }
@@ -158,7 +158,7 @@ export function priceCheck(raw: string, market: Market): PriceCheck {
   if (typeof raw !== 'string' || raw.length > 20_000) throw new PriceCheckError('rawText: the item text (at most 20 000 characters)')
   const p = parseItemText(raw)
   if (!p) throw new PriceCheckError('not an item text (copy an item in the game with Ctrl+C or Ctrl+Alt+C)')
-  const day = market.leagueDayAt(Date.now())
+  const day = market.leagueDayAt(market.marketNow())
   const rates = { divine: market.toChaos({ amount: 1, currency: 'divine' }), mirror: market.toChaos({ amount: 1, currency: 'mirror' }) }
   const blank = { rates, leagueDay: day, filters: [], warnings: [], unmatched: [], approximate: !p.advanced }
 
@@ -270,6 +270,6 @@ function relaxedSearch(item: Item, filters: FilterRow[], market: Market): { quer
 }
 
 function historyOf(market: Market, key: string): PriceCheck['history'] {
-  const points = market.history.series(key, config.historyHours ?? 168)
+  const points = market.history.series(key, config.historyHours ?? 168, market.marketNow()).map(p => ({ ...p, t: market.toWallTime(p.t) }))
   return points.length >= 2 ? { label: historyLabel(key), points } : undefined
 }

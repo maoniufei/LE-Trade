@@ -28,7 +28,8 @@ export interface MarketState {
   /** The exact (fractional) league day. */
   day: number
   clock: { minutesPerDay: number } | null
-  /** When the state was written: on restart the market resumes from here (the time the server was off does not count). */
+  /** Wall-clock ms when the state was written. The market was then at `savedAt - pausedMs`; on restart the whole time off
+   *  is added to pausedMs, so the market clock continues from there. */
   savedAt: number
   rng: number
   logWait: { mean: number; n: number }
@@ -39,6 +40,9 @@ export interface MarketState {
   filling?: number
   /** Saved while the background fill is still listing the uniques: next catalogUniques index to make. */
   uniqueCursor?: number
+  /** Total real time the market was stopped (the server was off), in ms. The market clock is `Date.now() - pausedMs`;
+   *  offer clocks stay in that clock and are NOT moved or rewritten on restart. Missing in older states: 0. */
+  pausedMs?: number
 }
 
 let key: string | undefined

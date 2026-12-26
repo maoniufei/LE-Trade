@@ -91,7 +91,7 @@ export function registerLeApi(app: FastifyInstance, market: Market, bridge: Inve
   // Faustus's Currency Exchange (faustus.ts): the 3.29 economy at the League Clock's day, rolled per league. The bridge
   // mod publishes it to LocalExile's exchange (ExchangeRateStore.Publish) in place of live rates.
   app.get('/api/le/exchange-rates', async (_req, reply) => {
-    const rates = buildRates(Date.now(), t => market.leagueDayAt(t), league().seed)
+    const rates = buildRates(market.marketNow(), t => market.leagueDayAt(t), league().seed)
     return rates ?? reply.code(404).send({ error: 'no exchange data (data/ninja/<league>-exchange.json)' })
   })
 
@@ -111,7 +111,7 @@ export function registerLeApi(app: FastifyInstance, market: Market, bridge: Inve
   app.get('/api/le/state', async () => ({
     game: market.giver ? { connected: await market.giver.available(), bridge: mod ? await mod.ping() : null } : null,
     // day: the league day now (fractional, moves with the League Clock); phases: the named ones to jump to, with their day.
-    phase: market.phase, day: market.leagueDayAt(Date.now()), phases: phaseTable.phases.map(p => ({ id: p.id, label: p.label, leagueDay: p.leagueDay })),
+    phase: market.phase, day: market.leagueDayAt(market.marketNow()), phases: phaseTable.phases.map(p => ({ id: p.id, label: p.label, leagueDay: p.leagueDay })),
     rates: rates.all(), ratesSource: rates.source, ratesLeague: rates.league,
     offers: market.offers.size, profiles: bridge.listProfiles(),
     // A background fill's progress (0-1); absent when the market is filled.
@@ -128,19 +128,20 @@ export function registerLeApi(app: FastifyInstance, market: Market, bridge: Inve
   // The Market console polls every 2 s: its requests stay out of the log.
   app.get<{ Querystring: { limit?: string; kind?: string; since?: string } }>('/api/le/dev/sales', { logLevel: 'warn' }, async req => {
     const limit = Number(req.query.limit ?? 50), since = Number(req.query.since ?? 0)
-    const rows = market.salesLog.filter(s => (!req.query.kind || s.kind === req.query.kind) && s.at > since)
-    return { leagueDay: market.phase.leagueDay, total: market.salesLog.length, sales: rows.slice(-limit) }
+    // The sales log is kept in market time; the dev console compares and prints wall time.
+    const rows = market.salesLog.filter(s => (!req.query.kind || s.kind === req.query.kind) && market.toWallTime(s.at) > since)
+    return { leagueDay: market.phase.leagueDay, total: market.salesLog.length, sales: rows.slice(-limit).map(s => ({ ...s, at: market.toWallTime(s.at) })) }
   })
   // ---- price history and market events (the site's charts and news) ----
   app.get<{ Querystring: { key?: string; hours?: string } }>('/api/le/history', { logLevel: 'warn' }, async (req, reply) => {
     const key = req.query.key ?? ''
     if (!/^(unique|gem|rare|class|base):.{1,80}$/.test(key)) return reply.code(400).send({ error: 'invalid key' })
     const hours = Math.min(24 * 30, Math.max(1, Number(req.query.hours ?? 168) || 168))
-    return { key, label: historyLabel(key), points: market.history.series(key, hours) }
+    return { key, label: historyLabel(key), points: market.history.series(key, hours, market.marketNow()).map(p => ({ ...p, t: market.toWallTime(p.t) })) }
   })
   app.get('/api/le/events', { logLevel: 'warn' }, async () => {
-    const now = Date.now()
-    return { now, events: market.events.recent(now).map(e => ({ ...e, active: e.start <= now && e.end > now })) }
+    const now = market.marketNow()
+    return { now: market.toWallTime(now), events: market.events.recent(now).map(e => ({ ...e, start: market.toWallTime(e.start), end: market.toWallTime(e.end), active: e.start <= now && e.end > now })) }
   })
   // Dev: start a market event now (kind: streamer, gemSpike, nerf, flood, meta; empty: any).
   app.post<{ Body: { kind?: string } }>('/api/le/dev/events', async (req, reply) => {
@@ -174,8 +175,8 @@ export function registerLeApi(app: FastifyInstance, market: Market, bridge: Inve
     const p = profileOf(req.params.profile, reply); if (!p) return
     return {
       name: p, wallet: bridge.getWallet(p), items: bridge.getItems(p).map(view),
-      listings: market.listingsOf(p).map(o => ({ ...toTradeResult(o), sellAt: o.sellAt, expiresAt: o.expiresAt, indexedAt: o.indexedAt, fairValueChaos: o.fairValueChaos, game: o.game ?? null })),
-      sales: market.salesOf(p, 20),
+      listings: market.listingsOf(p).map(o => ({ ...toTradeResult(o, undefined, market.marketPausedMs), sellAt: o.sellAt === undefined ? undefined : market.toWallTime(o.sellAt), expiresAt: market.toWallTime(o.expiresAt), indexedAt: market.toWallTime(o.indexedAt), fairValueChaos: o.fairValueChaos, game: o.game ?? null })),
+      sales: market.salesOf(p, 20).map(s => ({ ...s, at: market.toWallTime(s.at) })),
     }
   })
 
@@ -183,7 +184,7 @@ export function registerLeApi(app: FastifyInstance, market: Market, bridge: Inve
     const p = profileOf(req.params.profile, reply); if (!p) return
     try {
       const { offer, message } = await market.purchaseAsync(p, req.body.offerId)
-      return { bought: toTradeResult(offer), wallet: bridge.getWallet(p), inGame: !!market.giver, message }
+      return { bought: toTradeResult(offer, undefined, market.marketPausedMs), wallet: bridge.getWallet(p), inGame: !!market.giver, message }
     } catch (e) { return fail(reply, e) }
   })
 
@@ -191,7 +192,7 @@ export function registerLeApi(app: FastifyInstance, market: Market, bridge: Inve
     const p = profileOf(req.params.profile, reply); if (!p) return
     try {
       const o = market.list(p, req.body.itemId, req.body.price)
-      return { listing: toTradeResult(o), expectedMinutes: market.expectedSaleMinutes(o.item, o.priceChaos, o.fairValueChaos) }
+      return { listing: toTradeResult(o, undefined, market.marketPausedMs), expectedMinutes: market.expectedSaleMinutes(o.item, o.priceChaos, o.fairValueChaos) }
     } catch (e) { return fail(reply, e) }
   })
 
@@ -212,7 +213,7 @@ export function registerLeApi(app: FastifyInstance, market: Market, bridge: Inve
   // The mod asks what a simulated merchant sells (Faustus "Purchase Items" in the Market Hideout) and secures, completes or
   // releases an offer around the native purchase.
   app.get<{ Params: { character: string }; Querystring: { buyer?: string } }>('/api/le/game/merchant/:character', async (req, reply) => {
-    const w = market.merchantWindow(req.params.character, Date.now(), req.query.buyer ?? '')
+    const w = market.merchantWindow(req.params.character, market.marketNow(), req.query.buyer ?? '')
       ?? mirrorService?.merchantWindow(req.params.character)
       ?? null
     return w ?? reply.code(404).send({ error: 'no such merchant (or nothing left to sell)' })
@@ -276,7 +277,7 @@ export function registerLeApi(app: FastifyInstance, market: Market, bridge: Inve
     const character = r.data?.character
     if (character && character.toLowerCase() !== p.toLowerCase()) { market.releaseInGame(o.id, p); try { market.secureInGame(o.id, character) } catch { /* taken meanwhile */ } }
     const held = market.reservation(o.id)
-    return { ok: true, message: r.message, reservedUntil: held ? new Date(held.until).toISOString() : null }
+    return { ok: true, message: r.message, reservedUntil: held ? new Date(market.toWallTime(held.until)).toISOString() : null }
   })
 
   // Bulk exchange purchase: buys whole lots of an exchange offer.

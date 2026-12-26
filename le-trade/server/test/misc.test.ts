@@ -52,7 +52,7 @@ test('listed misc items: valued, sent to the game by kind and seed, read back fr
 
 test('price check names a misc item by its name', () => {
   const e = miscData.items.find(x => x.name === 'Expedition Logbook')!
-  const market = { leagueDayAt: () => 10, toChaos: ({ amount }: { amount: number }) => amount * 200 } as never
+  const market = { leagueDayAt: () => 10, marketNow: () => Date.now(), toChaos: ({ amount }: { amount: number }) => amount * 200 } as never
   const text = 'Item Class: Expedition Logbooks\nRarity: Normal\nExpedition Logbook\n--------\nItem Level: 83\n'
   const r = priceCheck(text, market)
   assert.equal(r.kind, 'currency')
